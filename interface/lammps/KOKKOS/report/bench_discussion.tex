@@ -1,0 +1,8 @@
+\paragraph{Findings.}
+(i) On both GPUs \texttt{nep/kk} beats the 128-core CPU node from about 27k atoms. At 125k atoms the table variant is 4.0$\times$ (A100) and 1.8$\times$ (MI210) faster than
+LAMMPS \texttt{nep}; the analytic variant 3.3$\times$ and 1.2$\times$.
+(ii) Tabulated radial functions reduce the GPU time by 18--21\,\% (A100) and 31--33\,\% (MI210), and are also the fastest Kokkos CPU option.
+(iii) Against GPUMD at 125k atoms, \texttt{nep/kk} table is 1.7$\times$ slower on the A100 (2.27 vs.\ 1.37\,s), where GPUMD's hand-tuned CUDA kernels set the ceiling
+(6.6$\times$ the CPU node), but 1.7$\times$ \emph{faster} on the MI210 (5.13 vs.\ 8.64\,s), where the GPUMD HIP port is no faster than the CPU node (1.04$\times$).
+(iv) The MI210 needs about 27k atoms to be saturated; below that the A100 and the CPU node win.
+(v) The numbers hold for an $L_{\max}=4$ model; models that use the generic $(8,2)$ kernel are slower on the MI210.

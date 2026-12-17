@@ -1,0 +1,10 @@
+\textbf{System.} Diamond, a 1000-atom perturbed cell replicated to 8k--216k atoms, one carbon NEP3 model (cutoffs 4.2/3.7\,\AA, $n_{\max}=10/8$, $L_{\max}=4$ with
+$q_{222}$ and $q_{1111}$, 100 hidden neurons), 100 NVE steps at 300\,K, double precision. \textbf{Hardware.} AMD MI210 (ROCm 7.0), NVIDIA A100 (CUDA 12.9),
+128-core CPU node. \textbf{Codes.} LAMMPS \texttt{nep} on the CPU node (128 MPI ranks); \texttt{nep/kk} on the CPU node (16 ranks $\times$ 8 OpenMP threads) and on one GPU
+(analytic and table); GPUMD (commit a1b80c78, December 2026, native model file). The unused spin sources of GPUMD needed 64-bit warp masks and C++17 to build for HIP
+(patched in a scratch copy; the NEP path is unchanged). LAMMPS runs use a 2\,\AA\ skin and rebuild the neighbour list every 10 steps; GPUMD builds its own list.
+Times are the MD loop of each code (median of three runs).
+
+\textbf{Agreement check.} For the 8000-atom cell at step 0, GPUMD (A100) gives $-24092.678$\,eV and LAMMPS \texttt{nep}/\texttt{nep/kk} give $-24092.6755$\,eV
+(relative difference $10^{-7}$; GPUMD stores float32 parameters). The largest force difference is $1.3\times10^{-4}$\,eV/\AA\ (maximum force 5.4\,eV/\AA).
+A GPUMD build from January 2026 (v4.7, old model format) gives $-24092.677$\,eV as well. The MI210 GPUMD build was not energy-checked separately.

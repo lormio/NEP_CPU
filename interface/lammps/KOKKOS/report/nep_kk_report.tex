@@ -1,0 +1,104 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx,booktabs,tabularx,amsmath,hyperref,caption,placeins}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}\setlength{\parskip}{.45em}
+\newcolumntype{Y}{>{\centering\arraybackslash}X}
+\newcommand{\nepkk}{\texttt{nep/kk}}
+\title{\texttt{pair\_style nep/kk}: a portable Kokkos implementation of NEP\\[2pt]\large Changes, validation and CPU/GPU benchmark}
+\author{}
+\date{\today}
+\begin{document}
+\maketitle
+
+\section{Scope}
+\nepkk{} evaluates ordinary NEP models (radial + angular descriptor, $L_{\max}\le 8$, 4- and 5-body terms, typewise cutoffs,
+fixed/typewise/flexible ZBL) with one pure-Kokkos code path that runs on AMD GPUs (HIP), NVIDIA GPUs (CUDA), OpenMP and serial back ends.
+Charge, qNEP, dipole/polarizability and DFT-D3 models are not supported. The algorithm follows NEP\_CPU: full neighbour list,
+forces scattered to neighbours, \texttt{newton on}.
+
+\section{What changed}
+\paragraph{Kernel layout.} Per chunk of atoms, four kernels run: (1) angular sums per (atom, $n$), (2) descriptor $q$ and ANN giving $\partial E/\partial q$,
+(3) radial and ZBL forces, (4) angular forces. Per-atom workspace rows (\texttt{sum\_fxyz}, $q$, $F_p$, ANN derivative) live in global memory,
+sized by \texttt{chunk N} (default 32768 atoms).
+
+\paragraph{Register pressure on GPUs.} Profiling on the MI210 showed that two kernels used 97\,\% of the GPU time and ran at one or two waves per SIMD
+(force kernel: 256 VGPR + 210 AGPR; descriptor: 1.6\,kB of scratch per lane). Three changes removed this:
+\begin{enumerate}
+\item \emph{No private arrays.} $q$ and the ANN temporaries are workspace rows; the ANN is evaluated in two passes with scalar accumulators.
+\item \emph{Split force kernel, compile-time specialisation.} Radial/ZBL and angular forces are separate kernels. \texttt{gen\_utilities.py} emits the angular code
+  as \texttt{template<int LMAX,int MB>} so unused orders and many-body terms are not compiled in (variants $(4,0)$, $(4,1)$, $(8,2)$, selected once
+  in \texttt{coeff()}; $(8,2)$ is the generic fallback).
+\item \emph{Angular sums per (atom, $n$).} One thread per (atom, $n$) keeps its sums in registers.
+\end{enumerate}
+
+\paragraph{Tabulated radial functions} (\texttt{nep/kk table}) replace the Chebyshev recursion by linear interpolation in 2001-point tables, the same
+scheme as the CPU \texttt{USE\_TABLE\_FOR\_RADIAL\_FUNCTIONS} build; \texttt{analytic} is the default.
+
+\paragraph{Correctness fixes found in review.}
+(i) Workspace buffers are re-allocated when \texttt{pair\_coeff} is re-issued with a larger model.
+(ii) A re-issued \texttt{pair\_style} (\texttt{table}, \texttt{sort}, \texttt{chunk}) is applied to the loaded model.
+(iii) Per-atom virial follows the CPU \texttt{nep} convention (pair terms assigned to $j$, \texttt{centroid/stress/atom} filled with all nine components).
+
+\section{Validation}
+Against the CPU \texttt{nep} style: 40 synthetic models (all angular orders, typewise cutoffs, all ZBL kinds, all compiled variants; orthogonal and
+triclinic cells) for energy, per-atom energy, forces and virial (tolerance $10^{-9}$), plus 15 edge cases (permuted element order, extra types,
+vacuum slab with an isolated atom, chunk/sort/table options, model re-load, 200-step MD with neighbour-list reuse).
+All pass on host OpenMP, AMD MI210 and NVIDIA A100; the 40 compare cases also pass with MPI, 4 ranks $\times$ 4 threads.
+
+\section{Optimisation history}
+\begin{figure}[!htbp]\centering\includegraphics[width=\linewidth]{fig_history.pdf}
+\caption{Loop time (100 steps, diamond, $L_{\max}=4$ model) relative to the code before the register-pressure work.
+Bold labels give the total speed-up of the three steps.}\end{figure}
+
+\begin{table}[!htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}lYYY@{}}
+\toprule
+MI210 kernel (27k atoms) & VGPR / AGPR & scratch (B/lane) & waves / SIMD\\
+\midrule
+\textit{before}\\
+\quad force (radial + angular + ZBL) & 256 / 210 & 288 & 1\\
+\quad descriptor & 191 / 0 & 1664 & 2\\
+\textit{after (variant $(4,1)$)}\\
+\quad angular sums & 129 / 0 & 144 & 3\\
+\quad descriptor (radial $q$ + ANN) & 95--109 / 0 & 144 & 4--5\\
+\quad force radial + ZBL & 121--130 / 0 & 144 & 3--4\\
+\quad force angular & 197--205 / 0 & 288 & 2\\
+\bottomrule
+\end{tabularx}
+\caption{Resource usage of the benchmark model. The generic $(8,2)$ angular-force kernel still needs 256 VGPR + $\sim$190 AGPR (one wave per SIMD).}
+\end{table}
+\FloatBarrier
+
+\section{Benchmark: CPU vs GPU vs GPUMD}
+\input{bench_setup.tex}
+
+\begin{figure}[!htbp]\centering\includegraphics[width=\linewidth]{fig_throughput.pdf}
+\caption{Throughput versus system size. One GPU or one 128-core CPU node per curve.}\end{figure}
+
+\begin{table}[!htbp]\centering\small
+\input{table_bench.tex}
+\caption{Loop time for 100 steps (median of three runs); all numbers in \texttt{benchmarks/kokkos\_gpu/results.csv}.}
+\end{table}
+
+\begin{figure}[!htbp]\centering\includegraphics[width=\linewidth]{fig_speedup.pdf}
+\caption{Speed-up of the GPU runs relative to LAMMPS \texttt{nep} on a full 128-core CPU node (dashed line: 1, the CPU node).}\end{figure}
+\FloatBarrier
+\input{bench_discussion.tex}
+
+\subsection*{Scaling with system size}
+\begin{figure}[!htbp]\centering\includegraphics[width=.92\linewidth]{fig_scaling.pdf}
+\caption{Time per atom-step on the A100. Horizontal lines: asymptotic per-atom cost from a linear fit $t=a+bN$ to the points with $N\ge 64$k.}\end{figure}
+\begin{table}[!htbp]\centering\small\input{table_fit.tex}
+\caption{Fit parameters. Values consistent with zero fixed cost mean none was measurable.}\end{table}
+GPUMD pays about 1\,ms per step independent of $N$ and runs one thread per atom, so it keeps gaining until $\sim10^{5}$--$10^{6}$ atoms; \nepkk{} has no
+measurable fixed cost but a $\sim$1.9$\times$ larger per-atom cost, so it levels off at 27k atoms. The suspected causes (FP64 versus FP32 arithmetic, the strided
+5.8\,kB-per-atom angular workspace, atomic force scatter, launch geometry) are being profiled and are not established yet.
+\FloatBarrier
+
+\section{Limitations}
+Models with $L_{\max}>4$ or $q_{123}/q_{233}/q_{134}$ use the generic kernel (low occupancy on the MI210). NULL types are rejected, as in CPU \texttt{nep};
+ZBL cutoffs larger than the NEP radial cutoff are unsupported. The Kokkos OpenMP analytic path is 9--21\,\% slower than before the GPU work;
+the original CPU \texttt{nep} remains the recommended CPU style.
+\end{document}
